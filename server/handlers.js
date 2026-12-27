@@ -1,25 +1,11 @@
 import { GoogleGenAI } from "@google/genai";
 
-export interface ApiRequest {
-  method?: string;
-  body?: unknown;
-  headers?: Record<string, string | string[] | undefined>;
-  on?: (event: string, listener: (...args: unknown[]) => void) => unknown;
-}
+let sharedAi = null;
+let sharedAudioAi = null;
+let lastAiKey;
+let lastAudioAiKey;
 
-export interface ApiResponse {
-  status: (code: number) => ApiResponse;
-  json: (payload: unknown) => unknown;
-  setHeader?: (name: string, value: string) => unknown;
-  end?: (chunk?: unknown) => unknown;
-}
-
-let sharedAi: GoogleGenAI | null = null;
-let sharedAudioAi: GoogleGenAI | null = null;
-let lastAiKey: string | undefined;
-let lastAudioAiKey: string | undefined;
-
-function getAiClient(): GoogleGenAI {
+function getAiClient() {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!sharedAi || lastAiKey !== apiKey) {
     lastAiKey = apiKey;
@@ -35,7 +21,7 @@ function getAiClient(): GoogleGenAI {
   return sharedAi;
 }
 
-function getAudioAiClient(): GoogleGenAI {
+function getAudioAiClient() {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!sharedAudioAi || lastAudioAiKey !== apiKey) {
     lastAudioAiKey = apiKey;
@@ -72,22 +58,22 @@ const ALLOWED_TTS_MODELS = new Set([
   "gemini-3.8-flash-lite-tts",
 ]);
 
-function escapeRegExp(str: string): string {
+function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function applyPronunciations(text: string, entries: unknown): string {
+function applyPronunciations(text, entries) {
   if (!Array.isArray(entries)) return text;
   let result = text;
   for (const item of entries.slice(0, 20)) {
     if (
       item &&
       typeof item === "object" &&
-      typeof (item as { term?: unknown }).term === "string" &&
-      typeof (item as { speakAs?: unknown }).speakAs === "string"
+      typeof item.term === "string" &&
+      typeof item.speakAs === "string"
     ) {
-      const term = (item as { term: string }).term.trim();
-      const speakAs = (item as { speakAs: string }).speakAs.trim();
+      const term = item.term.trim();
+      const speakAs = item.speakAs.trim();
       if (
         term.length >= 2 &&
         term.length <= 60 &&
@@ -102,7 +88,7 @@ function applyPronunciations(text: string, entries: unknown): string {
   return result;
 }
 
-function extractWavDurationSeconds(buffer: Buffer): number | null {
+function extractWavDurationSeconds(buffer) {
   try {
     if (buffer.length < 44) return null;
     if (buffer.toString("ascii", 0, 4) !== "RIFF") return null;
@@ -133,20 +119,8 @@ function extractWavDurationSeconds(buffer: Buffer): number | null {
   }
 }
 
-function parseErrorDetails(err: unknown): {
-  httpStatus?: number;
-  rawMessage: string;
-  bodyText: string;
-} {
-  const errObj =
-    err && typeof err === "object"
-      ? (err as {
-          status?: unknown;
-          statusCode?: unknown;
-          message?: unknown;
-          body?: unknown;
-        })
-      : {};
+function parseErrorDetails(err) {
+  const errObj = err && typeof err === "object" ? err : {};
   const httpStatus =
     typeof errObj.status === "number"
       ? errObj.status
@@ -161,7 +135,7 @@ function parseErrorDetails(err: unknown): {
   return { httpStatus, rawMessage, bodyText };
 }
 
-function formatApiError(err: unknown): { status: number; message: string } {
+function formatApiError(err) {
   const { httpStatus, rawMessage, bodyText } = parseErrorDetails(err);
   const combined = `${rawMessage}\n${bodyText}`.toLowerCase();
 
@@ -218,18 +192,14 @@ function formatApiError(err: unknown): { status: number; message: string } {
   };
 }
 
-async function readJsonBody(
-  req: ApiRequest
-): Promise<Record<string, unknown>> {
+async function readJsonBody(req) {
   if (req.body && typeof req.body === "object" && !Buffer.isBuffer(req.body)) {
-    return req.body as Record<string, unknown>;
+    return req.body;
   }
   if (typeof req.body === "string" && req.body.trim()) {
     try {
       const parsed = JSON.parse(req.body);
-      return parsed && typeof parsed === "object"
-        ? (parsed as Record<string, unknown>)
-        : {};
+      return parsed && typeof parsed === "object" ? parsed : {};
     } catch {
       return {};
     }
@@ -237,9 +207,7 @@ async function readJsonBody(
   if (Buffer.isBuffer(req.body)) {
     try {
       const parsed = JSON.parse(req.body.toString("utf8"));
-      return parsed && typeof parsed === "object"
-        ? (parsed as Record<string, unknown>)
-        : {};
+      return parsed && typeof parsed === "object" ? parsed : {};
     } catch {
       return {};
     }
@@ -248,12 +216,12 @@ async function readJsonBody(
     return {};
   }
 
-  return await new Promise<Record<string, unknown>>((resolve, reject) => {
-    const chunks: Buffer[] = [];
+  return await new Promise((resolve, reject) => {
+    const chunks = [];
     let totalBytes = 0;
     const maxBytes = 2 * 1024 * 1024;
 
-    req.on!("data", (chunk: unknown) => {
+    req.on("data", (chunk) => {
       const buf = Buffer.isBuffer(chunk)
         ? chunk
         : Buffer.from(String(chunk ?? ""), "utf8");
@@ -264,7 +232,7 @@ async function readJsonBody(
       }
       chunks.push(buf);
     });
-    req.on!("end", () => {
+    req.on("end", () => {
       try {
         const text = Buffer.concat(chunks).toString("utf8").trim();
         if (!text) {
@@ -272,27 +240,27 @@ async function readJsonBody(
           return;
         }
         const parsed = JSON.parse(text);
-        resolve(
-          parsed && typeof parsed === "object"
-            ? (parsed as Record<string, unknown>)
-            : {}
-        );
+        resolve(parsed && typeof parsed === "object" ? parsed : {});
       } catch {
         reject(new Error("Invalid JSON request body."));
       }
     });
-    req.on!("error", (err: unknown) => {
-      reject(err instanceof Error ? err : new Error("Failed reading request body."));
+    req.on("error", (err) => {
+      reject(
+        err instanceof Error ? err : new Error("Failed reading request body.")
+      );
     });
   });
 }
 
-function requirePost(req: ApiRequest, res: ApiResponse): boolean {
+function requirePost(req, res) {
   const method = (req.method || "GET").toUpperCase();
   if (method === "OPTIONS") {
-    res.setHeader?.("Allow", "POST, OPTIONS");
+    if (typeof res.setHeader === "function") {
+      res.setHeader("Allow", "POST, OPTIONS");
+    }
     res.status(204);
-    if (res.end) {
+    if (typeof res.end === "function") {
       res.end();
     } else {
       res.json({});
@@ -300,21 +268,20 @@ function requirePost(req: ApiRequest, res: ApiResponse): boolean {
     return false;
   }
   if (method !== "POST") {
-    res.setHeader?.("Allow", "POST, OPTIONS");
+    if (typeof res.setHeader === "function") {
+      res.setHeader("Allow", "POST, OPTIONS");
+    }
     res.status(405).json({ error: "Method not allowed. Use POST." });
     return false;
   }
   return true;
 }
 
-export function handleHealth(_req: ApiRequest, res: ApiResponse): void {
+export function handleHealth(_req, res) {
   res.status(200).json({ ok: true });
 }
 
-export async function handleTts(
-  req: ApiRequest,
-  res: ApiResponse
-): Promise<void> {
+export async function handleTts(req, res) {
   if (!requirePost(req, res)) return;
 
   try {
@@ -384,14 +351,12 @@ export async function handleTts(
       "Warm, confident, and natural professional voiceover narrator. Maintain clear articulation, balanced emotional expression, and a comfortable conversational pace.";
     const stylePrompt = rawDirection || defaultDirection;
 
-    let audioData: string | undefined;
+    let audioData;
     let mimeType = "audio/wav";
 
     const audioAi = getAudioAiClient();
-    const speechConfigEntry: { voice: string; language?: string } = { voice };
-    if (language !== "auto") {
-      speechConfigEntry.language = language;
-    }
+    const speechConfigEntry =
+      language !== "auto" ? { voice, language } : { voice };
 
     try {
       const interaction = await audioAi.interactions.create({
@@ -471,15 +436,14 @@ export async function handleTts(
     });
   } catch (err) {
     const formatted = formatApiError(err);
-    console.error(`[POST /api/tts] HTTP ${formatted.status}: ${formatted.message}`);
+    console.error(
+      `[POST /api/tts] HTTP ${formatted.status}: ${formatted.message}`
+    );
     res.status(formatted.status).json({ error: formatted.message });
   }
 }
 
-export async function handleScript(
-  req: ApiRequest,
-  res: ApiResponse
-): Promise<void> {
+export async function handleScript(req, res) {
   if (!requirePost(req, res)) return;
 
   try {
@@ -592,7 +556,9 @@ ${currentScript}`
     res.status(200).json(parsed);
   } catch (err) {
     const formatted = formatApiError(err);
-    console.error(`[POST /api/script] HTTP ${formatted.status}: ${formatted.message}`);
+    console.error(
+      `[POST /api/script] HTTP ${formatted.status}: ${formatted.message}`
+    );
     res.status(formatted.status).json({ error: formatted.message });
   }
 }

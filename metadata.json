@@ -1,0 +1,6 @@
+{
+  "name": "Kok Dictionary Voice Studio",
+  "description": "Generate warm, confident, and energetic Indian Hindi male commercial voiceovers for Kok Dictionary, crafted for 36-second mobile app ads with clear Kokborok pronunciation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
